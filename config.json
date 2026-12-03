@@ -13,9 +13,10 @@
       "ready_timeout": 60
     },
     "codex": {
-      "command": "codex --sandbox danger-full-access --ask-for-approval never -c 'tui.status_line=[\"model-with-reasoning\",\"context-used\",\"thread-id\"]'",
+      "command": "codex --sandbox danger-full-access --ask-for-approval never --no-daemon -c 'tui.status_line=[\"model-with-reasoning\",\"context-used\",\"thread-id\"]'",
       "reader": "codex",
       "dialogs": [
+        {"match": "Trust this folder?", "keys": ["Enter"]},
         {"match": "Skip until next version", "keys": ["2"]}
       ],
       "prompt_marks": ["›"],

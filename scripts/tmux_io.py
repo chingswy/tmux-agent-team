@@ -5,6 +5,7 @@ Per-window state (agent kind, session id, read cursor) lives in tmux window opti
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -52,6 +53,17 @@ def names(run: str) -> list[str]:
     if not run_exists(run):
         raise SystemExit(f"no run '{run}' (tmux session {session(run)})")
     return tmux(["list-windows", "-t", "=" + session(run), "-F", "#{window_name}"]).split()
+
+
+def open_window(run: str, name: str, directory: str) -> None:
+    """Open window <name> in the run, creating the run first if needed. Concurrent spawns into a new run are safe:
+    only one new-session can win, the others fall through to new-window."""
+    if run_exists(run) and name in names(run):
+        raise SystemExit(f"{run}:{name} already exists")
+    created = subprocess.run(["tmux", "new-session", "-d", "-s", session(run), "-n", name, "-c", directory,
+                              "-x", "240", "-y", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if created.returncode != 0:
+        tmux(["new-window", "-d", "-t", "=" + session(run), "-n", name, "-c", directory])
 
 
 def get_option(address: str, key: str) -> str:
@@ -108,13 +120,18 @@ def state(address: str, profile: dict) -> str:
     return "starting"
 
 
-def paste_submit(address: str, text: str) -> None:
-    """Paste as one bracketed block so newlines do not submit early, then press Enter."""
+def paste(address: str, text: str) -> None:
+    """Paste as one bracketed block so newlines do not submit early. Each call uses its own buffer,
+    so concurrent sends to different agents cannot swap or lose each other's text."""
     if text.startswith("/"):
         text = " " + text
-    tmux(["load-buffer", "-b", "ta-send", "-"], stdin=text)
-    tmux(["paste-buffer", "-p", "-d", "-b", "ta-send", "-t", target(address)])
+    buffer = f"ta-send-{os.getpid()}"
+    tmux(["load-buffer", "-b", buffer, "-"], stdin=text)
+    tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target(address)])
     time.sleep(2)
+
+
+def submit(address: str) -> None:
     tmux(["send-keys", "-t", target(address), "Enter"])
     time.sleep(3)
 

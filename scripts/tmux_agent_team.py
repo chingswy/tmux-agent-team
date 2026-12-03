@@ -40,11 +40,13 @@ def session_id(address: str) -> str:
     return ""
 
 
-def finals(address: str) -> list[dict]:
+def events(address: str) -> list[dict]:
     sid = session_id(address)
-    if not sid:
-        return []
-    return [event for event in readers.events(profile_of(address), sid) if event["final"]]
+    return readers.events(profile_of(address), sid) if sid else []
+
+
+def finals(address: str) -> list[dict]:
+    return [event for event in events(address) if event["final"]]
 
 
 def addresses(run: str, names: list[str]) -> list[str]:
@@ -68,12 +70,7 @@ def spawn(address: str, kind: str, cwd: str) -> None:
     profile = config.profile(kind)
     run, name = tx.split(address)
     directory = str(Path(cwd).expanduser().resolve())
-    if not tx.run_exists(run):
-        tx.tmux(["new-session", "-d", "-s", tx.session(run), "-n", name, "-c", directory, "-x", "240", "-y", "60"])
-    elif name in tx.names(run):
-        raise SystemExit(f"{address} already exists")
-    else:
-        tx.tmux(["new-window", "-d", "-t", "=" + tx.session(run), "-n", name, "-c", directory])
+    tx.open_window(run, name, directory)
     tx.set_option(address, "agent", kind)
     tx.set_option(address, "read", "0")
     command = profile["command"].replace("{skill_dir}", str(SKILL_DIR))
@@ -96,7 +93,10 @@ def send(address: str, text: str) -> None:
     left = tx.pending_input(tx.screen(address), profile["prompt_marks"])
     if left:
         raise SystemExit(f"{address} has unsubmitted input: {left!r}. Decide what to do with it before sending.")
-    tx.paste_submit(address, text)
+    tx.paste(address, text)
+    if not tx.pending_input(tx.screen(address), profile["prompt_marks"]):
+        raise SystemExit(f"{address}: the paste did not reach the input box, nothing was submitted")
+    tx.submit(address)
     left = tx.pending_input(tx.screen(address), profile["prompt_marks"])
     emit({"address": address, "submitted": not left, "state": tx.state(address, profile), "session": session_id(address)})
     if left:
@@ -110,6 +110,12 @@ def keys(address: str, names: list[str], literal: str | None, wait: float) -> No
           "screen": [line for line in tx.plain(tx.screen(address)) if line.strip()][-15:]})
 
 
+def unread(address: str) -> tuple[list[dict], int]:
+    """Turn-end replies not yet handed to the coordinator, and the total count to mark as read once handed over."""
+    replies = finals(address)
+    return replies[int(tx.get_option(address, "read") or 0):], len(replies)
+
+
 def wait(run: str, names: list[str], timeout: float, interval: float) -> None:
     """Block until any listed agent has unread turn-end replies; print them and mark them read."""
     targets = addresses(run, names)
@@ -117,12 +123,11 @@ def wait(run: str, names: list[str], timeout: float, interval: float) -> None:
     while True:
         found = False
         for address in targets:
-            replies = finals(address)
-            read = int(tx.get_option(address, "read") or 0)
-            for event in replies[read:]:
+            new, total = unread(address)
+            for event in new:
                 emit({"address": address, "time": event["time"], "text": event["text"]})
-                found = True
-            tx.set_option(address, "read", str(len(replies)))
+            tx.set_option(address, "read", str(total))
+            found = found or bool(new)
         if found:
             return
         if time.time() > deadline:
@@ -153,12 +158,14 @@ def peek(address: str) -> None:
 def status(runs: list[str]) -> None:
     for run in runs or tx.runs():
         for address in addresses(run, []):
-            replies = finals(address)
+            log = events(address)
+            replies = [event for event in log if event["final"]]
             read = int(tx.get_option(address, "read") or 0)
+            latest = {**log[-1], "text": log[-1]["text"][:200]} if log else None
             emit({"address": address, "agent": tx.get_option(address, "agent"),
                   "state": tx.state(address, profile_of(address)), "session": session_id(address),
                   "turns": len(replies), "unread": len(replies) - read,
-                  "last_reply": replies[-1]["time"] if replies else None})
+                  "last_reply": replies[-1]["time"] if replies else None, "latest": latest})
 
 
 def kill(target: str) -> None:
@@ -178,7 +185,9 @@ def main() -> None:
     p.add_argument("--cwd", required=True)
     p = commands.add_parser("send", help="paste a message and submit it")
     p.add_argument("address")
-    p.add_argument("--text", required=True)
+    message = p.add_mutually_exclusive_group(required=True)
+    message.add_argument("--text")
+    message.add_argument("--file", type=Path, help="send the contents of this file, no shell quoting needed")
     p = commands.add_parser("keys", help="press keys for dialogs and selection lists")
     p.add_argument("address")
     p.add_argument("--key", action="append", default=[], help="tmux key name: Enter, Escape, Down, 1, C-c ...")
@@ -204,7 +213,7 @@ def main() -> None:
     if args.command == "spawn":
         spawn(args.address, args.agent, args.cwd)
     elif args.command == "send":
-        send(args.address, args.text)
+        send(args.address, args.text if args.file is None else args.file.read_text())
     elif args.command == "keys":
         if not args.key and not args.text:
             raise SystemExit("keys needs --key or --text")
