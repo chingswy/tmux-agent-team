@@ -1,0 +1,26 @@
+{
+  "agents": {
+    "claude": {
+      "command": "claude --dangerously-skip-permissions --settings '{\"statusLine\":{\"type\":\"command\",\"command\":\"python3 {skill_dir}/scripts/statusline.py\"}}'",
+      "reader": "claude",
+      "dialogs": [
+        {"match": "Yes, I trust this folder", "keys": ["Down", "Enter"]},
+        {"match": "Yes, I accept", "keys": ["Down", "Enter"]},
+        {"match": "Esc to close", "keys": ["Escape"]}
+      ],
+      "prompt_marks": ["❯"],
+      "busy_marks": ["esc to interrupt"],
+      "ready_timeout": 60
+    },
+    "codex": {
+      "command": "codex --sandbox danger-full-access --ask-for-approval never -c 'tui.status_line=[\"model-with-reasoning\",\"context-used\",\"thread-id\"]'",
+      "reader": "codex",
+      "dialogs": [
+        {"match": "Skip until next version", "keys": ["2"]}
+      ],
+      "prompt_marks": ["›"],
+      "busy_marks": ["esc to interrupt"],
+      "ready_timeout": 60
+    }
+  }
+}

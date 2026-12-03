@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Run coding agents (Claude Code, Codex, ...) in tmux windows and route their replies through one coordinator.
+
+Addresses are `<run>:<name>`. Only the coordinator calls this tool; workers just see their task text.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import time
+from pathlib import Path
+
+import config
+import readers
+import tmux_io as tx
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def emit(record: dict) -> None:
+    print(json.dumps(record, ensure_ascii=False))
+
+
+def profile_of(address: str) -> dict:
+    return config.profile(tx.get_option(address, "agent"))
+
+
+def session_id(address: str) -> str:
+    """Session id shown in the status line, read once from the bottom of the screen and cached."""
+    known = tx.get_option(address, "session")
+    if known:
+        return known
+    bottom = [line for line in tx.plain(tx.screen(address)) if line.strip()][-4:]
+    found = UUID.findall("\n".join(bottom))
+    if found:
+        tx.set_option(address, "session", found[-1])
+        return found[-1]
+    return ""
+
+
+def finals(address: str) -> list[dict]:
+    sid = session_id(address)
+    if not sid:
+        return []
+    return [event for event in readers.events(profile_of(address), sid) if event["final"]]
+
+
+def addresses(run: str, names: list[str]) -> list[str]:
+    existing = tx.names(run)
+    missing = [name for name in names if name not in existing]
+    if missing:
+        raise SystemExit(f"run '{run}' has no agents {missing}, it has {existing}")
+    return [f"{run}:{name}" for name in names or existing]
+
+
+def clear_dialogs(address: str, profile: dict) -> None:
+    """Answer a known startup dialog (folder trust, update notice) with the keys configured for it."""
+    text = "\n".join(tx.plain(tx.screen(address)))
+    for dialog in profile.get("dialogs", []):
+        if dialog["match"] in text:
+            tx.press(address, dialog["keys"], None)
+            return
+
+
+def spawn(address: str, kind: str, cwd: str) -> None:
+    profile = config.profile(kind)
+    run, name = tx.split(address)
+    directory = str(Path(cwd).expanduser().resolve())
+    if not tx.run_exists(run):
+        tx.tmux(["new-session", "-d", "-s", tx.session(run), "-n", name, "-c", directory, "-x", "240", "-y", "60"])
+    elif name in tx.names(run):
+        raise SystemExit(f"{address} already exists")
+    else:
+        tx.tmux(["new-window", "-d", "-t", "=" + tx.session(run), "-n", name, "-c", directory])
+    tx.set_option(address, "agent", kind)
+    tx.set_option(address, "read", "0")
+    command = profile["command"].replace("{skill_dir}", str(SKILL_DIR))
+    tx.tmux(["send-keys", "-t", tx.target(address), "-l", command])
+    tx.tmux(["send-keys", "-t", tx.target(address), "Enter"])
+    deadline = time.time() + profile["ready_timeout"]
+    while time.time() < deadline and not session_id(address):
+        clear_dialogs(address, profile)
+        time.sleep(2)
+    sid = session_id(address)
+    record = {"address": address, "agent": kind, "cwd": directory, "session": sid}
+    if not sid:
+        record["screen"] = [line for line in tx.plain(tx.screen(address)) if line.strip()][-15:]
+        record["hint"] = "no session id on screen yet: clear any dialog with `keys`, then `send` the task"
+    emit(record)
+
+
+def send(address: str, text: str) -> None:
+    profile = profile_of(address)
+    left = tx.pending_input(tx.screen(address), profile["prompt_marks"])
+    if left:
+        raise SystemExit(f"{address} has unsubmitted input: {left!r}. Decide what to do with it before sending.")
+    tx.paste_submit(address, text)
+    left = tx.pending_input(tx.screen(address), profile["prompt_marks"])
+    emit({"address": address, "submitted": not left, "state": tx.state(address, profile), "session": session_id(address)})
+    if left:
+        raise SystemExit(1)
+
+
+def keys(address: str, names: list[str], literal: str | None, wait: float) -> None:
+    tx.press(address, names, literal)
+    time.sleep(wait)
+    emit({"address": address, "keys": names, "state": tx.state(address, profile_of(address)),
+          "screen": [line for line in tx.plain(tx.screen(address)) if line.strip()][-15:]})
+
+
+def wait(run: str, names: list[str], timeout: float, interval: float) -> None:
+    """Block until any listed agent has unread turn-end replies; print them and mark them read."""
+    targets = addresses(run, names)
+    deadline = time.time() + timeout
+    while True:
+        found = False
+        for address in targets:
+            replies = finals(address)
+            read = int(tx.get_option(address, "read") or 0)
+            for event in replies[read:]:
+                emit({"address": address, "time": event["time"], "text": event["text"]})
+                found = True
+            tx.set_option(address, "read", str(len(replies)))
+        if found:
+            return
+        if time.time() > deadline:
+            raise SystemExit(f"timeout after {timeout:.0f}s with no new replies")
+        time.sleep(interval)
+
+
+def last(address: str) -> None:
+    replies = finals(address)
+    if not replies:
+        raise SystemExit(f"{address} has not finished a turn yet")
+    emit({"address": address, "time": replies[-1]["time"], "text": replies[-1]["text"]})
+
+
+def history(address: str, limit: int) -> None:
+    sid = session_id(address)
+    if not sid:
+        raise SystemExit(f"{address} has no session id yet")
+    for event in readers.events(profile_of(address), sid)[-limit:]:
+        emit({"address": address, **event})
+
+
+def peek(address: str) -> None:
+    print(f"=== {address} | {tx.state(address, profile_of(address))}")
+    print("\n".join(tx.plain(tx.screen(address))))
+
+
+def status(runs: list[str]) -> None:
+    for run in runs or tx.runs():
+        for address in addresses(run, []):
+            replies = finals(address)
+            read = int(tx.get_option(address, "read") or 0)
+            emit({"address": address, "agent": tx.get_option(address, "agent"),
+                  "state": tx.state(address, profile_of(address)), "session": session_id(address),
+                  "turns": len(replies), "unread": len(replies) - read,
+                  "last_reply": replies[-1]["time"] if replies else None})
+
+
+def kill(target: str) -> None:
+    if ":" in target:
+        tx.tmux(["kill-window", "-t", tx.target(target)])
+    else:
+        tx.tmux(["kill-session", "-t", "=" + tx.session(target)])
+    emit({"killed": target})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    p = commands.add_parser("spawn", help="start an agent in a new window and wait for its session id")
+    p.add_argument("address")
+    p.add_argument("--agent", required=True, help="profile name in config.json, e.g. claude or codex")
+    p.add_argument("--cwd", required=True)
+    p = commands.add_parser("send", help="paste a message and submit it")
+    p.add_argument("address")
+    p.add_argument("--text", required=True)
+    p = commands.add_parser("keys", help="press keys for dialogs and selection lists")
+    p.add_argument("address")
+    p.add_argument("--key", action="append", default=[], help="tmux key name: Enter, Escape, Down, 1, C-c ...")
+    p.add_argument("--text", default=None, help="type this literally afterwards, without submitting")
+    p.add_argument("--wait", type=float, default=2.0)
+    p = commands.add_parser("wait", help="block until an agent finishes a turn, print unread replies")
+    p.add_argument("run")
+    p.add_argument("--name", action="append", default=[], help="limit to these agents, repeatable")
+    p.add_argument("--timeout", type=float, default=3600)
+    p.add_argument("--interval", type=float, default=5)
+    p = commands.add_parser("last", help="print the latest turn-end reply")
+    p.add_argument("address")
+    p = commands.add_parser("history", help="print recent assistant messages, intermediate and final")
+    p.add_argument("address")
+    p.add_argument("--limit", type=int, default=10)
+    p = commands.add_parser("peek", help="print the current screen and state")
+    p.add_argument("address")
+    p = commands.add_parser("status", help="one line per agent")
+    p.add_argument("run", nargs="*")
+    p = commands.add_parser("kill", help="close an agent window (<run>:<name>) or a whole run (<run>)")
+    p.add_argument("target")
+    args = parser.parse_args()
+    if args.command == "spawn":
+        spawn(args.address, args.agent, args.cwd)
+    elif args.command == "send":
+        send(args.address, args.text)
+    elif args.command == "keys":
+        if not args.key and not args.text:
+            raise SystemExit("keys needs --key or --text")
+        keys(args.address, args.key, args.text, args.wait)
+    elif args.command == "wait":
+        wait(args.run, args.name, args.timeout, args.interval)
+    elif args.command == "last":
+        last(args.address)
+    elif args.command == "history":
+        history(args.address, args.limit)
+    elif args.command == "peek":
+        peek(args.address)
+    elif args.command == "status":
+        status(args.run)
+    else:
+        kill(args.target)
+
+
+if __name__ == "__main__":
+    main()
