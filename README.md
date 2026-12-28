@@ -31,7 +31,7 @@ mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/tmux-agent-team ~/.claude/sk
 Then ask your agent, for example: "Use tmux-agent-team to have two codex agents build the parser and the CLI in parallel."
 
 > [!WARNING]
-> Agents start with permission prompts turned off (`--dangerously-skip-permissions` for Claude, `--sandbox danger-full-access --ask-for-approval never` for Codex), so they can run commands and edit files without asking. Use it only in directories and on machines where that is acceptable. To turn it off, remove those flags from `config.json`.
+> Agents start with permission prompts turned off (`--dangerously-skip-permissions` for Claude, `--sandbox danger-full-access --ask-for-approval never` for Codex, which also defaults to `-m gpt-6.3-astra -c model_reasoning_effort=high`), so they can run commands and edit files without asking. Use it only in directories and on machines where that is acceptable. To turn it off, remove those flags from `config.json`.
 
 ## License
 

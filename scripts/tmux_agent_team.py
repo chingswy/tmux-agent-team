@@ -16,7 +16,8 @@ import readers
 import tmux_io as tx
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
-UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A session id stands alone; a UUID inside a path (a working directory shown on screen) is not one.
+UUID = re.compile(r"(?<![/\w-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![/\w-])")
 
 
 def emit(record: dict) -> None:
@@ -66,22 +67,42 @@ def clear_dialogs(address: str, profile: dict) -> None:
             return
 
 
-def spawn(address: str, kind: str, cwd: str) -> None:
+def launch_command(profile: dict, resume: str | None) -> str:
+    """The profile's command; with `resume`, the profile's resume fragment goes right after the program name."""
+    command = profile["command"].replace("{skill_dir}", str(SKILL_DIR))
+    if not resume:
+        return command
+    if "resume" not in profile:
+        raise SystemExit("this agent profile has no 'resume' entry in config.json, cannot resume")
+    program, rest = command.split(" ", 1)
+    return f"{program} {profile['resume'].replace('{session}', resume)} {rest}"
+
+
+def ready(address: str, profile: dict) -> bool:
+    """The agent's own screen is up. Until then the bottom lines are the shell, whose command line may hold a resume id."""
+    return tx.state(address, profile) in ("idle", "working")
+
+
+def spawn(address: str, kind: str, cwd: str, resume: str | None) -> None:
+    """Start an agent in a new window. With `resume`, it reopens that earlier session with the current default flags,
+    and the replies already in that session count as read."""
     profile = config.profile(kind)
+    command = launch_command(profile, resume)
     run, name = tx.split(address)
     directory = str(Path(cwd).expanduser().resolve())
     tx.open_window(run, name, directory)
     tx.set_option(address, "agent", kind)
     tx.set_option(address, "read", "0")
-    command = profile["command"].replace("{skill_dir}", str(SKILL_DIR))
     tx.tmux(["send-keys", "-t", tx.target(address), "-l", command])
     tx.tmux(["send-keys", "-t", tx.target(address), "Enter"])
     deadline = time.time() + profile["ready_timeout"]
-    while time.time() < deadline and not session_id(address):
+    while time.time() < deadline and not (ready(address, profile) and session_id(address)):
         clear_dialogs(address, profile)
         time.sleep(2)
-    sid = session_id(address)
-    record = {"address": address, "agent": kind, "cwd": directory, "session": sid}
+    sid = session_id(address) if ready(address, profile) else ""
+    if resume and sid:
+        tx.set_option(address, "read", str(len(finals(address))))
+    record = {"address": address, "agent": kind, "cwd": directory, "session": sid, "command": command}
     if not sid:
         record["screen"] = [line for line in tx.plain(tx.screen(address)) if line.strip()][-15:]
         record["hint"] = "no session id on screen yet: clear any dialog with `keys`, then `send` the task"
@@ -118,11 +139,13 @@ def unread(address: str) -> tuple[list[dict], int]:
 
 def wait(run: str, names: list[str], timeout: float, interval: float) -> None:
     """Block until any listed agent has unread turn-end replies; print them and mark them read."""
-    targets = addresses(run, names)
+    addresses(run, names)  # named agents must exist at the start
     deadline = time.time() + timeout
     while True:
         found = False
-        for address in targets:
+        # The run changes while we wait: agents spawned later are watched too, killed ones are dropped.
+        existing = tx.names(run)
+        for address in [f"{run}:{name}" for name in (names or existing) if name in existing]:
             new, total = unread(address)
             for event in new:
                 emit({"address": address, "time": event["time"], "text": event["text"]})
@@ -183,6 +206,7 @@ def main() -> None:
     p.add_argument("address")
     p.add_argument("--agent", required=True, help="profile name in config.json, e.g. claude or codex")
     p.add_argument("--cwd", required=True)
+    p.add_argument("--resume", metavar="SESSION_ID", help="reopen this earlier session (the id `status` shows) instead of starting fresh")
     p = commands.add_parser("send", help="paste a message and submit it")
     p.add_argument("address")
     message = p.add_mutually_exclusive_group(required=True)
@@ -211,7 +235,7 @@ def main() -> None:
     p.add_argument("target")
     args = parser.parse_args()
     if args.command == "spawn":
-        spawn(args.address, args.agent, args.cwd)
+        spawn(args.address, args.agent, args.cwd, args.resume)
     elif args.command == "send":
         send(args.address, args.text if args.file is None else args.file.read_text())
     elif args.command == "keys":

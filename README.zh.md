@@ -31,7 +31,7 @@ mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/tmux-agent-team ~/.claude/sk
 然后直接对 agent 说，例如：“用 tmux-agent-team 让两个 codex 并行实现解析器和命令行。”
 
 > [!WARNING]
-> agent 默认关闭权限确认（Claude 使用 `--dangerously-skip-permissions`，Codex 使用 `--sandbox danger-full-access --ask-for-approval never`），可以不经询问直接执行命令、修改文件。请只在可以接受这一点的目录和机器上使用。如需关闭，从 `config.json` 中删除这些参数。
+> agent 默认关闭权限确认（Claude 使用 `--dangerously-skip-permissions`，Codex 使用 `--sandbox danger-full-access --ask-for-approval never`，并默认 `-m gpt-6.3-astra -c model_reasoning_effort=high`），可以不经询问直接执行命令、修改文件。请只在可以接受这一点的目录和机器上使用。如需关闭，从 `config.json` 中删除这些参数。
 
 ## 许可证
 
