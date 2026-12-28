@@ -13,6 +13,13 @@
           ]
         },
         {
+          "match": "Yes, I trust this repository",
+          "keys": [
+            "Down",
+            "Enter"
+          ]
+        },
+        {
           "match": "Yes, I accept",
           "keys": [
             "Down",
@@ -67,6 +74,13 @@
       "dialogs": [
         {
           "match": "Yes, I trust this folder",
+          "keys": [
+            "Down",
+            "Enter"
+          ]
+        },
+        {
+          "match": "Yes, I trust this repository",
           "keys": [
             "Down",
             "Enter"
