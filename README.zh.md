@@ -17,7 +17,7 @@ tmux-agent-team 的设计依据是大模型的工作原理。
 5. **阻断误差累积**。长时间自主运行时，小错误会逐步放大。每个 agent 都有实时窗口，你或主 agent 可以随时中断，及早纠正轨迹。
 6. **像人一样操作多个窗口**。主 agent 操作每个 agent 的方式与人相同：看屏幕、打字、按键。你能在窗口里做的事，主 agent 都能做；任何时候你也可以直接接管任何一个窗口。
 
-**实际层面**：不需要 API key，订阅之外不额外按 token 付费，不需要部署服务。agent 运行在 tmux 里，主会话重启后仍然存在。工具本身约 450 行 Python 标准库代码。
+**实际层面**：不需要 API key，订阅之外不额外按 token 付费，不需要部署服务。agent 运行在 tmux 里，主会话重启后仍然存在。工具本身约 650 行 Python 标准库代码。
 
 ## 安装
 
@@ -32,6 +32,10 @@ mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/tmux-agent-team ~/.claude/sk
 
 > [!WARNING]
 > agent 默认关闭权限确认（Claude 使用 `--dangerously-skip-permissions`，Codex 使用 `--sandbox danger-full-access --ask-for-approval never`，并默认 `-m gpt-6.3-astra -c model_reasoning_effort=high`），可以不经询问直接执行命令、修改文件。请只在可以接受这一点的目录和机器上使用。如需关闭，从 `config.json` 中删除这些参数。
+
+## 在服务器上运行 agent
+
+任何命令加上 `--host user@server`（或 `ssh://user@server:2222`），agent 就在那台服务器的 tmux 里运行，直接操作服务器上的代码。服务器需要密钥登录、tmux、Python 3.9 以上，以及已登录的 agent 命令行；工具会自动把自己传过去。查看窗口：`ssh -t user@server tmux -u attach -t ta-<run>`。
 
 ## 许可证
 

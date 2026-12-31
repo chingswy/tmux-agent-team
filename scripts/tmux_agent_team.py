@@ -2,6 +2,7 @@
 """Run coding agents (Claude Code, Codex, ...) in tmux windows and route their replies through one coordinator.
 
 Addresses are `<run>:<name>`. Only the coordinator calls this tool; workers just see their task text.
+With `--host`, the same command runs on another machine over ssh (see remote.py).
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import config
 import readers
+import remote
 import tmux_io as tx
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -90,6 +92,8 @@ def spawn(address: str, kind: str, cwd: str, resume: str | None) -> None:
     command = launch_command(profile, resume)
     run, name = tx.split(address)
     directory = str(Path(cwd).expanduser().resolve())
+    if not Path(directory).is_dir():
+        raise SystemExit(f"no directory {directory} on the machine the agent runs on (with --host, quote a path starting with ~)")
     tx.open_window(run, name, directory)
     tx.set_option(address, "agent", kind)
     tx.set_option(address, "read", "0")
@@ -137,21 +141,32 @@ def unread(address: str) -> tuple[list[dict], int]:
     return replies[int(tx.get_option(address, "read") or 0):], len(replies)
 
 
-def wait(run: str, names: list[str], timeout: float, interval: float) -> None:
-    """Block until any listed agent has unread turn-end replies; print them and mark them read."""
+def mark(read: dict[str, int]) -> None:
+    """Record how many turn-end replies of each agent the coordinator has received."""
+    for address, total in read.items():
+        tx.set_option(address, "read", str(total))
+
+
+def wait(run: str, names: list[str], timeout: float, interval: float, mark_read: bool) -> None:
+    """Block until any listed agent has unread turn-end replies; print them and mark them read.
+    Without `mark_read` they stay unread and the last line says what to pass to `mark` once they have arrived."""
     addresses(run, names)  # named agents must exist at the start
     deadline = time.time() + timeout
     while True:
-        found = False
+        received = {}
         # The run changes while we wait: agents spawned later are watched too, killed ones are dropped.
         existing = tx.names(run)
         for address in [f"{run}:{name}" for name in (names or existing) if name in existing]:
             new, total = unread(address)
             for event in new:
                 emit({"address": address, "time": event["time"], "text": event["text"]})
-            tx.set_option(address, "read", str(total))
-            found = found or bool(new)
-        if found:
+            if new:
+                received[address] = total
+        if received:
+            if mark_read:
+                mark(received)
+            else:
+                emit({"read": received})
             return
         if time.time() > deadline:
             raise SystemExit(f"timeout after {timeout:.0f}s with no new replies")
@@ -222,6 +237,7 @@ def main() -> None:
     p.add_argument("--name", action="append", default=[], help="limit to these agents, repeatable")
     p.add_argument("--timeout", type=float, default=3600)
     p.add_argument("--interval", type=float, default=5)
+    p.set_defaults(mark=True)
     p = commands.add_parser("last", help="print the latest turn-end reply")
     p.add_argument("address")
     p = commands.add_parser("history", help="print recent assistant messages, intermediate and final")
@@ -233,17 +249,31 @@ def main() -> None:
     p.add_argument("run", nargs="*")
     p = commands.add_parser("kill", help="close an agent window (<run>:<name>) or a whole run (<run>)")
     p.add_argument("target")
+    for p in commands.choices.values():
+        p.add_argument("--host", help="run this command on another machine: an ssh destination, e.g. user@server or ssh://user@server:2222")
     args = parser.parse_args()
+    if args.command == "keys" and not args.key and not args.text:
+        parser.error("keys needs --key or --text")
+    if args.command == "send" and args.file:
+        args.text = args.file.read_text()
+        args.file = None
+    if args.host:
+        raise SystemExit(remote.forward(args.host, vars(args)))
+    run(args)
+
+
+def run(args: argparse.Namespace) -> None:
+    """Execute one parsed command on this machine."""
     if args.command == "spawn":
         spawn(args.address, args.agent, args.cwd, args.resume)
     elif args.command == "send":
-        send(args.address, args.text if args.file is None else args.file.read_text())
+        send(args.address, args.text)
     elif args.command == "keys":
-        if not args.key and not args.text:
-            raise SystemExit("keys needs --key or --text")
         keys(args.address, args.key, args.text, args.wait)
     elif args.command == "wait":
-        wait(args.run, args.name, args.timeout, args.interval)
+        wait(args.run, args.name, args.timeout, args.interval, args.mark)
+    elif args.command == "mark":  # only sent by remote.wait
+        mark(args.read)
     elif args.command == "last":
         last(args.address)
     elif args.command == "history":

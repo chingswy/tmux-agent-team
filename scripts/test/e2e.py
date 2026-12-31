@@ -1,8 +1,8 @@
 """End to end: spawn one agent per profile and send each a task, both concurrently, collect turn-end replies with wait,
 then kill the run. Concurrency checks that parallel spawns and sends never collide or swap messages.
 
-Usage: python3 scripts/test/e2e.py [--agent claude --agent codex] [--cwd DIR]
-Needs tmux and the agent CLIs logged in.
+Usage: python3 scripts/test/e2e.py [--agent claude --agent codex] [--cwd DIR] [--host user@server --cwd REMOTE_DIR]
+Needs tmux and the agent CLIs logged in, on the server when --host is given.
 """
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from pathlib import Path
 
 CLI = Path(__file__).resolve().parents[1] / "tmux_agent_team.py"
 RUN = "e2e"
+HOST: list[str] = []
 
 
 def call(*args: str) -> list[dict]:
-    output = subprocess.run([sys.executable, str(CLI), *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+    output = subprocess.run([sys.executable, str(CLI), *args, *HOST], check=True, stdout=subprocess.PIPE, text=True).stdout
     print(output, end="")
     return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
 
@@ -33,7 +34,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", action="append", default=[])
     parser.add_argument("--cwd", default=str(Path(__file__).resolve().parents[2]))
+    parser.add_argument("--host")
     args = parser.parse_args()
+    if args.host:
+        HOST.extend(["--host", args.host])
     agents = args.agent or ["claude", "codex"]
     try:
         spawned = call_all([("spawn", f"{RUN}:{kind}", "--agent", kind, "--cwd", args.cwd) for kind in agents])

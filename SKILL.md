@@ -1,6 +1,6 @@
 ---
 name: tmux-agent-team
-description: Run several coding agents (Claude Code, Codex, or other CLI agents) in tmux windows, dispatch tasks to them, and collect their turn-end replies as the coordinator. Use when the user wants work done in parallel by multiple agents, delegated to codex or claude in tmux, or wants to check on or talk to agents already running in tmux.
+description: Run several coding agents (Claude Code, Codex, or other CLI agents) in tmux windows, dispatch tasks to them, and collect their turn-end replies as the coordinator. Use when the user wants work done in parallel by multiple agents, delegated to codex or claude in tmux, or wants to check on or talk to agents already running in tmux. Also starts and drives agents in tmux on a remote server over ssh, so they work on the code there.
 ---
 
 # tmux-agent-team
@@ -27,6 +27,17 @@ Run `python3 <skill_dir>/scripts/tmux_agent_team.py <command>`. Output is JSON l
 - `peek <address>`: current screen. `status [<run>]`: one line per worker, with `latest`, its most recent message, intermediate or final.
 - `kill <run>:<name>`: one worker.
 - Restart a worker with its conversation: note `session` from `status`, `kill <run>:<name>`, then `spawn <run>:<name> --agent <kind> --cwd <dir> --resume <session>`. It reopens that session with the current `config.json` flags; replies already in it count as read.
+
+## Agents on a server
+
+Add `--host <ssh destination>` (`user@server`, `ssh://user@server:2222`, or a `~/.ssh/config` name) to any command and it runs on that machine: tmux, the agent and the code it edits are all there. The server needs key-based ssh, tmux, Python 3.9+ and the agent CLI logged in; this tool copies itself over.
+
+- Pass the same `--host` to every command of that run. Addresses do not show the host. Use one `wait` per host.
+- `--cwd` is a directory on the server. Quote it when it starts with `~`: `--cwd '~/repo'`.
+- The worker cannot see local files. Dispatch with `send --file <local task file>`, which sends the contents, not with "Read <task file>". Your local instructions (AGENTS.md, CLAUDE.md, memory) are not there either: write the rules that matter into the task.
+- The report path is on the server: read it with `ssh <host> cat <path>`.
+- `wait` reconnects after a dropped connection. A reply may then arrive twice, never zero times.
+- Tell the user how to watch: `ssh -t <host> tmux -u attach -t ta-<run>`.
 
 ## Rules
 
