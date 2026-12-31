@@ -16,6 +16,8 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 LEADING = re.compile(r"((?:\x1b\[[0-9;]*m|\s)*)\S")
 BORDER = re.compile(r"[\s─━═│┃╭╮╰╯┌┐└┘├┤┬┴┼]*")
 DIM = "\x1b[2m"
+# A placeholder whose first character sits under a drawn (inverse) cursor: only the text after it is dim.
+CURSOR_ON_PLACEHOLDER = re.compile(r"(?:\x1b\[[0-9;]*m|\s)*\x1b\[7m\S(?:\x1b\[0m)?\x1b\[(?:0;)?2m")
 
 
 def tmux(args: list[str], stdin: str | None = None) -> str:
@@ -99,7 +101,7 @@ def pending_input(raw: list[str], prompt_marks: list[str]) -> str:
         if not match:
             return ""
         codes = re.findall(r"\x1b\[[0-9;]*m", match.group(1))
-        if codes and codes[-1] == DIM:
+        if (codes and codes[-1] == DIM) or CURSOR_ON_PLACEHOLDER.match(rest):
             return ""
         return ANSI.sub("", rest).strip()
     return ""
